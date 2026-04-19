@@ -1,0 +1,654 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>PROXIMITY MONITOR</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@300;400;500;600&family=IBM+Plex+Sans:wght@300;400;500&display=swap" rel="stylesheet">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.7.2/socket.io.min.js"></script>
+<style>
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+:root {
+  --black:    #000000;
+  --g950:     #0a0a0a;
+  --g900:     #111111;
+  --g800:     #1a1a1a;
+  --g700:     #2a2a2a;
+  --g600:     #3a3a3a;
+  --g500:     #555555;
+  --g400:     #777777;
+  --g300:     #999999;
+  --g200:     #bbbbbb;
+  --g100:     #dddddd;
+  --white:    #ffffff;
+  --font-mono: 'IBM Plex Mono', monospace;
+  --border:   1px solid var(--g700);
+  --t:        180ms ease;
+}
+
+html, body { height: 100%; background: var(--black); color: var(--white); font-family: var(--font-mono); font-size: 13px; line-height: 1.5; overflow: hidden; }
+
+/* Scanlines */
+body::after {
+  content: ''; position: fixed; inset: 0; pointer-events: none; z-index: 9999;
+  background: repeating-linear-gradient(0deg, transparent, transparent 2px, rgba(255,255,255,0.012) 2px, rgba(255,255,255,0.012) 4px);
+}
+/* Grid */
+body::before {
+  content: ''; position: fixed; inset: 0; pointer-events: none; z-index: 0; opacity: 0.25;
+  background-image: linear-gradient(var(--g800) 1px, transparent 1px), linear-gradient(90deg, var(--g800) 1px, transparent 1px);
+  background-size: 40px 40px;
+}
+
+/* ── Layout ── */
+#app {
+  position: relative; z-index: 1;
+  display: grid;
+  grid-template-rows: auto auto 1fr;
+  grid-template-columns: 1fr 340px;
+  grid-template-areas: "hdr hdr" "stats stats" "devices sidebar";
+  height: 100vh;
+}
+
+/* ── Header ── */
+header {
+  grid-area: hdr;
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 14px 24px; border-bottom: var(--border); background: var(--g950);
+}
+.header-left { display: flex; align-items: baseline; gap: 16px; }
+.logo { font-size: 11px; font-weight: 600; letter-spacing: .25em; text-transform: uppercase; }
+.logo-div { width: 1px; height: 14px; background: var(--g600); }
+.logo-sub { font-size: 10px; font-weight: 300; letter-spacing: .15em; color: var(--g400); text-transform: uppercase; }
+.header-right { display: flex; align-items: center; gap: 20px; }
+.status-ind { display: flex; align-items: center; gap: 8px; font-size: 10px; letter-spacing: .1em; color: var(--g400); text-transform: uppercase; }
+.sdot { width: 6px; height: 6px; border-radius: 50%; background: var(--g600); flex-shrink: 0; }
+.sdot.live { background: var(--white); animation: pulse 2.4s ease infinite; }
+@keyframes pulse { 0%{box-shadow:0 0 0 0 rgba(255,255,255,.4)} 60%{box-shadow:0 0 0 6px rgba(255,255,255,0)} 100%{box-shadow:0 0 0 0 rgba(255,255,255,0)} }
+#clock { font-size: 11px; font-weight: 300; color: var(--g300); letter-spacing: .08em; font-variant-numeric: tabular-nums; }
+
+/* ── Stats Bar ── */
+.stats-bar {
+  grid-area: stats;
+  display: grid; grid-template-columns: repeat(6, 1fr);
+  border-bottom: var(--border); background: var(--g950);
+}
+.stat-cell { padding: 10px 20px; border-right: var(--border); display: flex; flex-direction: column; gap: 2px; }
+.stat-cell:last-child { border-right: none; }
+.stat-label { font-size: 9px; letter-spacing: .2em; text-transform: uppercase; color: var(--g500); }
+.stat-value { font-size: 22px; font-weight: 500; font-variant-numeric: tabular-nums; line-height: 1.1; }
+.stat-value.flash { color: var(--g300); transition: color .4s; }
+#stat-unknown { color: var(--g300); }
+#stat-unknown.has-unknowns { color: var(--white); }
+
+/* ── Panel shared ── */
+.panel-header {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 10px 20px; border-bottom: var(--border); background: var(--g950); flex-shrink: 0;
+}
+.panel-title { font-size: 9px; letter-spacing: .25em; text-transform: uppercase; color: var(--g400); }
+.panel-controls { display: flex; gap: 2px; }
+.btn {
+  padding: 3px 10px; font-family: var(--font-mono); font-size: 9px;
+  letter-spacing: .12em; text-transform: uppercase; background: transparent;
+  border: 1px solid var(--g700); color: var(--g400); cursor: pointer; transition: all var(--t);
+}
+.btn:hover, .btn.active { background: var(--g800); border-color: var(--g500); color: var(--white); }
+
+/* ── Devices Panel ── */
+#devices-panel { grid-area: devices; display: flex; flex-direction: column; border-right: var(--border); overflow: hidden; }
+.table-wrap { flex: 1; overflow-y: auto; }
+.table-wrap::-webkit-scrollbar { width: 4px; }
+.table-wrap::-webkit-scrollbar-thumb { background: var(--g700); }
+table { width: 100%; border-collapse: collapse; }
+thead th {
+  position: sticky; top: 0; z-index: 10;
+  background: var(--g900); padding: 8px 14px;
+  font-size: 9px; letter-spacing: .18em; text-transform: uppercase;
+  color: var(--g500); text-align: left; border-bottom: var(--border); font-weight: 400; white-space: nowrap;
+}
+thead th:first-child { width: 24px; padding-left: 16px; }
+tbody tr { border-bottom: 1px solid var(--g900); transition: background var(--t); }
+tbody tr:hover { background: var(--g900); }
+tbody tr.new-row { animation: rowFlash .5s ease; }
+@keyframes rowFlash { from { background: var(--g700); } to { background: transparent; } }
+tbody tr.absent-row { opacity: .35; }
+tbody td { padding: 8px 14px; font-size: 12px; color: var(--g200); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 0; }
+tbody td:first-child { width: 24px; padding-left: 16px; padding-right: 6px; }
+.rdot { width: 7px; height: 7px; border-radius: 50%; background: var(--g600); display: inline-block; }
+.rdot.present { background: var(--white); box-shadow: 0 0 5px rgba(255,255,255,.4); }
+
+/* NEW badge */
+.badge-new {
+  display: inline-block; padding: 1px 5px;
+  font-size: 8px; letter-spacing: .12em; text-transform: uppercase;
+  background: var(--white); color: var(--black); font-weight: 600; margin-left: 6px;
+}
+
+/* type badge */
+.tbadge {
+  display: inline-block; padding: 1px 6px;
+  font-size: 9px; letter-spacing: .1em; text-transform: uppercase;
+  border: 1px solid var(--g700); color: var(--g400);
+}
+.tbadge.bluetooth { border-color: var(--g500); color: var(--g200); }
+.tbadge.ble       { border-color: var(--g600); color: var(--g300); }
+
+.dev-name { font-weight: 400; color: var(--white); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dev-mac  { font-size: 11px; color: var(--g500); letter-spacing: .04em; }
+.dev-time { font-size: 11px; color: var(--g500); }
+.dev-mfr  { font-size: 11px; color: var(--g400); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 140px; }
+
+/* Inline label editor */
+.label-cell { display: flex; align-items: center; gap: 6px; }
+.label-text { font-size: 11px; color: var(--g300); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 110px; }
+.label-text.set { color: var(--g100); }
+.label-edit-btn {
+  opacity: 0; background: transparent; border: 1px solid var(--g700); color: var(--g500);
+  font-family: var(--font-mono); font-size: 9px; padding: 1px 5px; cursor: pointer;
+  transition: all var(--t); flex-shrink: 0;
+}
+tbody tr:hover .label-edit-btn { opacity: 1; }
+.label-edit-btn:hover { border-color: var(--white); color: var(--white); }
+.label-input {
+  background: var(--g800); border: 1px solid var(--g500); color: var(--white);
+  font-family: var(--font-mono); font-size: 11px; padding: 2px 6px; width: 110px; outline: none;
+}
+.label-input:focus { border-color: var(--white); }
+
+.forget-btn {
+  opacity: 0; background: transparent; border: 1px solid var(--g700); color: var(--g500);
+  font-family: var(--font-mono); font-size: 9px; padding: 2px 6px; cursor: pointer; transition: all var(--t);
+}
+tbody tr:hover .forget-btn { opacity: 1; }
+.forget-btn:hover { border-color: var(--white); color: var(--white); }
+.empty-state { padding: 48px 20px; text-align: center; color: var(--g600); font-size: 11px; letter-spacing: .15em; text-transform: uppercase; }
+
+/* ── Sidebar (Events + Logs tabs) ── */
+#sidebar { grid-area: sidebar; display: flex; flex-direction: column; overflow: hidden; background: var(--g950); }
+.tab-bar { display: flex; border-bottom: var(--border); flex-shrink: 0; }
+.tab-btn {
+  flex: 1; padding: 10px; text-align: center; font-family: var(--font-mono);
+  font-size: 9px; letter-spacing: .2em; text-transform: uppercase; color: var(--g500);
+  background: transparent; border: none; cursor: pointer; border-bottom: 2px solid transparent;
+  transition: all var(--t);
+}
+.tab-btn.active { color: var(--white); border-bottom-color: var(--white); }
+.tab-pane { display: none; flex: 1; flex-direction: column; overflow: hidden; }
+.tab-pane.active { display: flex; }
+
+/* Events tab */
+#log-list { flex: 1; overflow-y: auto; }
+#log-list::-webkit-scrollbar { width: 3px; }
+#log-list::-webkit-scrollbar-thumb { background: var(--g700); }
+.log-entry { display: grid; grid-template-columns: 5px 1fr; gap: 12px; padding: 9px 16px; border-bottom: 1px solid var(--g900); animation: logSlide .3s ease; }
+@keyframes logSlide { from { transform: translateX(8px); opacity: 0; } to { transform: none; opacity: 1; } }
+.log-bar { width: 5px; align-self: stretch; }
+.log-bar.appeared    { background: var(--white); }
+.log-bar.disappeared { background: var(--g700); }
+.log-body { display: flex; flex-direction: column; gap: 1px; overflow: hidden; }
+.log-action { font-size: 9px; letter-spacing: .15em; text-transform: uppercase; }
+.log-action.appeared    { color: var(--g300); }
+.log-action.disappeared { color: var(--g600); }
+.log-name { font-size: 12px; color: var(--g200); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.log-meta { font-size: 10px; color: var(--g600); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.log-ts   { font-size: 9px; color: var(--g700); }
+
+/* Logs tab */
+#logs-pane { padding: 0; }
+.logs-toolbar { padding: 10px 16px; border-bottom: var(--border); display: flex; justify-content: flex-end; flex-shrink: 0; }
+#logs-list { flex: 1; overflow-y: auto; }
+#logs-list::-webkit-scrollbar { width: 3px; }
+#logs-list::-webkit-scrollbar-thumb { background: var(--g700); }
+.log-file-row {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 10px 16px; border-bottom: 1px solid var(--g900);
+}
+.log-file-info { display: flex; flex-direction: column; gap: 2px; }
+.log-file-date { font-size: 12px; color: var(--white); }
+.log-file-meta { font-size: 10px; color: var(--g500); }
+.log-empty { padding: 48px 16px; text-align: center; color: var(--g600); font-size: 11px; letter-spacing: .15em; text-transform: uppercase; }
+
+/* ── Toast notifications ── */
+#toast-container {
+  position: fixed; top: 60px; right: 20px; z-index: 10000;
+  display: flex; flex-direction: column; gap: 8px; pointer-events: none;
+}
+.toast {
+  background: var(--g900); border: 1px solid var(--white);
+  padding: 12px 16px; min-width: 260px; max-width: 320px;
+  pointer-events: all; animation: toastIn .25s ease;
+  display: flex; flex-direction: column; gap: 3px;
+}
+@keyframes toastIn { from { transform: translateX(20px); opacity: 0; } to { transform: none; opacity: 1; } }
+.toast.out { animation: toastOut .25s ease forwards; }
+@keyframes toastOut { to { transform: translateX(20px); opacity: 0; } }
+.toast-header { font-size: 9px; letter-spacing: .2em; text-transform: uppercase; color: var(--white); font-weight: 600; }
+.toast-name   { font-size: 12px; color: var(--g100); }
+.toast-meta   { font-size: 10px; color: var(--g500); }
+</style>
+</head>
+<body>
+<div id="toast-container"></div>
+
+<div id="app">
+  <!-- Header -->
+  <header>
+    <div class="header-left">
+      <span class="logo">Proximity Monitor</span>
+      <div class="logo-div"></div>
+      <span class="logo-sub">Raspberry Pi 3B+ · Mk2</span>
+    </div>
+    <div class="header-right">
+      <div class="status-ind">
+        <div class="sdot" id="conn-dot"></div>
+        <span id="conn-label">Connecting…</span>
+      </div>
+      <span id="clock"></span>
+    </div>
+  </header>
+
+  <!-- Stats -->
+  <div class="stats-bar">
+    <div class="stat-cell"><span class="stat-label">Active</span><span class="stat-value" id="stat-active">—</span></div>
+    <div class="stat-cell"><span class="stat-label">Unknown</span><span class="stat-value" id="stat-unknown">—</span></div>
+    <div class="stat-cell"><span class="stat-label">Total Seen</span><span class="stat-value" id="stat-total">—</span></div>
+    <div class="stat-cell"><span class="stat-label">Bluetooth</span><span class="stat-value" id="stat-bt">—</span></div>
+    <div class="stat-cell"><span class="stat-label">BLE</span><span class="stat-value" id="stat-ble">—</span></div>
+    <div class="stat-cell"><span class="stat-label">Events Today</span><span class="stat-value" id="stat-today">—</span></div>
+  </div>
+
+  <!-- Devices -->
+  <div id="devices-panel">
+    <div class="panel-header">
+      <span class="panel-title">Detected Devices</span>
+      <div class="panel-controls">
+        <button class="btn active" data-filter="all">All</button>
+        <button class="btn" data-filter="present">Present</button>
+        <button class="btn" data-filter="absent">Absent</button>
+        <button class="btn" data-filter="unknown">Unknown</button>
+        <button class="btn" data-filter="bluetooth">BT</button>
+        <button class="btn" data-filter="ble">BLE</button>
+      </div>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th></th>
+            <th>Device / Label</th>
+            <th>MAC Address</th>
+            <th>Manufacturer</th>
+            <th>Type</th>
+            <th>Last Seen</th>
+            <th>×</th>
+          </tr>
+        </thead>
+        <tbody id="device-tbody">
+          <tr><td colspan="7"><div class="empty-state">Scanning…</div></td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- Sidebar -->
+  <div id="sidebar">
+    <div class="tab-bar">
+      <button class="tab-btn active" data-tab="events">Events</button>
+      <button class="tab-btn" data-tab="logs">Logs</button>
+    </div>
+
+    <!-- Events tab -->
+    <div class="tab-pane active" id="tab-events">
+      <div class="panel-header">
+        <span class="panel-title">Event Log</span>
+        <button class="btn" id="clear-log-btn">Clear</button>
+      </div>
+      <div id="log-list"></div>
+    </div>
+
+    <!-- Logs tab -->
+    <div class="tab-pane" id="tab-logs">
+      <div class="logs-toolbar">
+        <button class="btn" id="export-now-btn">Export Today</button>
+      </div>
+      <div id="logs-list"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+"use strict";
+
+// ── State ─────────────────────────────────────────────────────────────────────
+const devices = {};
+let activeFilter = "all";
+const MAX_LOG = 150;
+
+// ── Socket.IO ─────────────────────────────────────────────────────────────────
+const socket = io({ transports: ["websocket", "polling"] });
+
+socket.on("connect",    () => setConnected(true));
+socket.on("disconnect", () => setConnected(false));
+
+socket.on("snapshot", (list) => {
+  list.forEach(d => devices[d.mac] = d);
+  renderTable();
+  fetchStats();
+});
+
+socket.on("device_event", ({ event, device }) => {
+  devices[device.mac] = device;
+  updateRow(device, event === "appeared");
+  if (event === "appeared" || event === "disappeared") {
+    prependLog(event, device);
+    fetchStats();
+  }
+});
+
+socket.on("device_removed", ({ mac }) => {
+  delete devices[mac];
+  renderTable();
+  fetchStats();
+});
+
+socket.on("unknown_device_alert", (device) => {
+  showToast(device);
+  fetchStats();
+});
+
+socket.on("device_labelled", ({ mac, label }) => {
+  if (devices[mac]) {
+    devices[mac].label    = label;
+    devices[mac].is_known = true;
+    updateRow(devices[mac], false);
+    fetchStats();
+  }
+});
+
+socket.on("device_unlabelled", ({ mac }) => {
+  if (devices[mac]) {
+    devices[mac].label    = null;
+    devices[mac].is_known = false;
+    updateRow(devices[mac], false);
+    fetchStats();
+  }
+});
+
+// ── Clock ─────────────────────────────────────────────────────────────────────
+function tick() {
+  const n = new Date();
+  document.getElementById("clock").textContent =
+    n.toLocaleDateString("en-GB", { day:"2-digit", month:"short", year:"numeric" }) +
+    "  " + n.toLocaleTimeString("en-GB", { hour12: false });
+}
+tick(); setInterval(tick, 1000);
+
+// ── Stats ─────────────────────────────────────────────────────────────────────
+function fetchStats() {
+  fetch("/api/stats").then(r => r.json()).then(s => {
+    setStat("stat-active", s.active);
+    setStat("stat-total",  s.total_seen);
+    setStat("stat-bt",     s.by_type.bluetooth);
+    setStat("stat-ble",    s.by_type.ble);
+    setStat("stat-today",  s.today_events);
+    setStat("stat-unknown", s.unknown);
+    const el = document.getElementById("stat-unknown");
+    el.classList.toggle("has-unknowns", s.unknown > 0);
+  }).catch(() => {});
+}
+function setStat(id, val) {
+  const el = document.getElementById(id);
+  if (!el || el.textContent === String(val)) return;
+  el.textContent = val;
+  el.classList.add("flash");
+  setTimeout(() => el.classList.remove("flash"), 400);
+}
+
+// Load history
+fetch("/api/events?limit=60").then(r => r.json())
+  .then(ev => ev.slice().reverse().forEach(e => prependLog(e.event_type, e)))
+  .catch(() => {});
+
+// ── Connection ────────────────────────────────────────────────────────────────
+function setConnected(ok) {
+  document.getElementById("conn-dot").classList.toggle("live", ok);
+  document.getElementById("conn-label").textContent = ok ? "Live" : "Reconnecting…";
+}
+
+// ── Tabs ──────────────────────────────────────────────────────────────────────
+document.querySelectorAll(".tab-btn").forEach(btn => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
+    document.querySelectorAll(".tab-pane").forEach(p => p.classList.remove("active"));
+    btn.classList.add("active");
+    document.getElementById("tab-" + btn.dataset.tab).classList.add("active");
+    if (btn.dataset.tab === "logs") loadLogs();
+  });
+});
+
+// ── Filters ───────────────────────────────────────────────────────────────────
+document.querySelectorAll(".btn[data-filter]").forEach(btn => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll(".btn[data-filter]").forEach(b => b.classList.remove("active"));
+    btn.classList.add("active");
+    activeFilter = btn.dataset.filter;
+    renderTable();
+  });
+});
+
+function matchFilter(d) {
+  if (activeFilter === "all")     return true;
+  if (activeFilter === "present") return d.status === "present";
+  if (activeFilter === "absent")  return d.status === "absent";
+  if (activeFilter === "unknown") return !d.is_known && d.status === "present";
+  return d.type === activeFilter;
+}
+
+// ── Table ─────────────────────────────────────────────────────────────────────
+function renderTable() {
+  const tbody   = document.getElementById("device-tbody");
+  const visible = Object.values(devices).filter(matchFilter)
+    .sort((a, b) => {
+      if (a.status !== b.status) return a.status === "present" ? -1 : 1;
+      return new Date(b.last_seen) - new Date(a.last_seen);
+    });
+  if (!visible.length) {
+    tbody.innerHTML = `<tr><td colspan="7"><div class="empty-state">No devices found</div></td></tr>`;
+    return;
+  }
+  tbody.innerHTML = visible.map(d => rowHTML(d, false)).join("");
+  bindRowEvents();
+}
+
+function updateRow(device, isNew) {
+  const existing = document.querySelector(`tr[data-mac="${CSS.escape(device.mac)}"]`);
+  if (existing) {
+    if (!matchFilter(device)) { existing.remove(); return; }
+    existing.outerHTML = rowHTML(device, isNew);
+    bindRowEvents();
+  } else {
+    if (matchFilter(device)) renderTable();
+  }
+}
+
+function rowHTML(d, isNew) {
+  const present = d.status === "present";
+  const cls     = isNew ? "new-row" : (!present ? "absent-row" : "");
+  const newBadge = (!d.is_known && present) ? `<span class="badge-new">new</span>` : "";
+  const labelDisplay = d.label
+    ? `<span class="label-text set">${esc(d.label)}</span>`
+    : `<span class="label-text">—</span>`;
+  const mfr = d.manufacturer && d.manufacturer !== "Unknown"
+    ? esc(d.manufacturer) : `<span style="color:var(--g600)">Unknown</span>`;
+  return `
+    <tr data-mac="${esc(d.mac)}" class="${cls}">
+      <td><span class="rdot ${d.status}"></span></td>
+      <td style="max-width:180px">
+        <div class="dev-name">${esc(d.name)}${newBadge}</div>
+        <div class="label-cell">
+          ${labelDisplay}
+          <button class="label-edit-btn" data-mac="${esc(d.mac)}">${d.label ? "Edit" : "Label"}</button>
+        </div>
+      </td>
+      <td><span class="dev-mac">${esc(d.mac)}</span></td>
+      <td style="max-width:140px"><span class="dev-mfr">${mfr}</span></td>
+      <td><span class="tbadge ${esc(d.type)}">${esc(d.type)}</span></td>
+      <td><span class="dev-time" data-ts="${esc(d.last_seen)}">${fmtRelative(d.last_seen)}</span></td>
+      <td><button class="forget-btn" data-mac="${esc(d.mac)}">Forget</button></td>
+    </tr>`;
+}
+
+function bindRowEvents() {
+  document.querySelectorAll(".forget-btn").forEach(btn => {
+    btn.addEventListener("click", e => {
+      e.stopPropagation();
+      if (!confirm(`Forget device ${btn.dataset.mac}?`)) return;
+      fetch(`/api/devices/${btn.dataset.mac}`, { method: "DELETE" });
+    });
+  });
+  document.querySelectorAll(".label-edit-btn").forEach(btn => {
+    btn.addEventListener("click", e => {
+      e.stopPropagation();
+      openLabelEditor(btn.dataset.mac);
+    });
+  });
+}
+
+function openLabelEditor(mac) {
+  const row = document.querySelector(`tr[data-mac="${CSS.escape(mac)}"]`);
+  if (!row) return;
+  const cell  = row.querySelector(".label-cell");
+  const cur   = devices[mac]?.label || "";
+  cell.innerHTML = `
+    <input class="label-input" value="${esc(cur)}" placeholder="Enter label…" maxlength="40" autofocus>
+    <button class="btn" id="save-label-btn">✓</button>
+    <button class="btn" id="cancel-label-btn">✕</button>`;
+  const input  = cell.querySelector(".label-input");
+  const saveBtn   = cell.querySelector("#save-label-btn");
+  const cancelBtn = cell.querySelector("#cancel-label-btn");
+  input.focus(); input.select();
+  const save = () => {
+    const val = input.value.trim();
+    if (val) {
+      fetch(`/api/devices/${mac}/label`, {
+        method: "PUT", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ label: val })
+      });
+    } else if (cur) {
+      fetch(`/api/devices/${mac}/label`, { method: "DELETE" });
+    }
+  };
+  saveBtn.addEventListener("click", save);
+  input.addEventListener("keydown", e => { if (e.key === "Enter") save(); if (e.key === "Escape") renderTable(); });
+  cancelBtn.addEventListener("click", () => renderTable());
+}
+
+// Refresh relative times every 30s
+setInterval(() => {
+  document.querySelectorAll(".dev-time[data-ts]").forEach(el => {
+    el.textContent = fmtRelative(el.dataset.ts);
+  });
+}, 30000);
+
+// ── Event Log ─────────────────────────────────────────────────────────────────
+function prependLog(eventType, device) {
+  const list = document.getElementById("log-list");
+  while (list.children.length >= MAX_LOG) list.removeChild(list.lastChild);
+  const name = device.label || device.name || device.mac;
+  const el = document.createElement("div");
+  el.className = "log-entry";
+  el.innerHTML = `
+    <div class="log-bar ${esc(eventType)}"></div>
+    <div class="log-body">
+      <span class="log-action ${esc(eventType)}">${esc(eventType)}</span>
+      <span class="log-name">${esc(name)}</span>
+      <span class="log-meta">${esc(device.mac)} · ${esc(device.type)}${device.manufacturer && device.manufacturer !== 'Unknown' ? ' · ' + esc(device.manufacturer) : ''}</span>
+      <span class="log-ts">${fmtTimestamp(device.timestamp || new Date().toISOString())}</span>
+    </div>`;
+  list.insertBefore(el, list.firstChild);
+}
+document.getElementById("clear-log-btn").addEventListener("click", () => {
+  document.getElementById("log-list").innerHTML = "";
+});
+
+// ── Logs tab ──────────────────────────────────────────────────────────────────
+function loadLogs() {
+  const container = document.getElementById("logs-list");
+  container.innerHTML = `<div class="log-empty">Loading…</div>`;
+  fetch("/api/logs").then(r => r.json()).then(files => {
+    if (!files.length) {
+      container.innerHTML = `<div class="log-empty">No logs yet — first log saved at midnight</div>`;
+      return;
+    }
+    container.innerHTML = files.map(f => `
+      <div class="log-file-row">
+        <div class="log-file-info">
+          <span class="log-file-date">${esc(f.date)}</span>
+          <span class="log-file-meta">${fmtSize(f.size)} · ${esc(f.filename)}</span>
+        </div>
+        <a href="/api/logs/${esc(f.filename)}" download class="btn">Download</a>
+      </div>`).join("");
+  }).catch(() => {
+    container.innerHTML = `<div class="log-empty">Failed to load logs</div>`;
+  });
+}
+
+document.getElementById("export-now-btn").addEventListener("click", () => {
+  const btn = document.getElementById("export-now-btn");
+  btn.textContent = "Saving…"; btn.disabled = true;
+  fetch("/api/logs/export-now", { method: "POST" })
+    .then(r => r.json())
+    .then(res => {
+      btn.textContent = "Saved!";
+      setTimeout(() => { btn.textContent = "Export Today"; btn.disabled = false; }, 2000);
+      loadLogs();
+    })
+    .catch(() => { btn.textContent = "Export Today"; btn.disabled = false; });
+});
+
+// ── Toast ─────────────────────────────────────────────────────────────────────
+const shownToasts = new Set();
+function showToast(device) {
+  if (shownToasts.has(device.mac)) return;
+  shownToasts.add(device.mac);
+  const container = document.getElementById("toast-container");
+  const el = document.createElement("div");
+  el.className = "toast";
+  const mfr = device.manufacturer && device.manufacturer !== "Unknown" ? device.manufacturer : null;
+  el.innerHTML = `
+    <span class="toast-header">⚠ Unknown device detected</span>
+    <span class="toast-name">${esc(device.name)}</span>
+    <span class="toast-meta">${esc(device.mac)}${mfr ? ' · ' + esc(mfr) : ''} · ${esc(device.type)}</span>`;
+  container.appendChild(el);
+  setTimeout(() => {
+    el.classList.add("out");
+    el.addEventListener("animationend", () => el.remove());
+  }, 8000);
+}
+
+// ── Helpers ───────────────────────────────────────────────────────────────────
+function esc(s) {
+  return String(s ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
+}
+function fmtRelative(iso) {
+  if (!iso) return "—";
+  const d = (Date.now() - new Date(iso)) / 1000;
+  if (d < 60)   return `${Math.round(d)}s ago`;
+  if (d < 3600) return `${Math.round(d/60)}m ago`;
+  return new Date(iso).toLocaleTimeString("en-GB", { hour12: false });
+}
+function fmtTimestamp(iso) {
+  if (!iso) return "—";
+  return new Date(iso).toLocaleTimeString("en-GB", { hour12: false, hour:"2-digit", minute:"2-digit", second:"2-digit" });
+}
+function fmtSize(bytes) {
+  if (bytes < 1024) return bytes + " B";
+  return (bytes / 1024).toFixed(1) + " KB";
+}
+</script>
+</body>
+</html>
